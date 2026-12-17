@@ -1,0 +1,15 @@
+.build/
+dist/
+out/
+*.deb
+*.tar.gz
+*.tar.xz
+*.buildinfo
+*.changes
+*.dsc
+/upstream-source/
+/.upstream-source-incoming/
+/logs/
+*.tmp.deb
+
+/runs/

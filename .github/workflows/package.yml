@@ -1,0 +1,92 @@
+name: Package upstream release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the checked package
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 */6 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-upstream-release
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    if: github.repository_id == '1497600531' && (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/fix/bambu-gui-resources'))
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.upstream.outputs.tag }}
+      commit: ${{ steps.upstream.outputs.commit }}
+      release: ${{ steps.upstream.outputs.release }}
+      build: ${{ steps.upstream.outputs.build }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Resolve official stable release
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/action-discover.py
+
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      UPSTREAM_REF_OVERRIDE: ${{ needs.resolve.outputs.tag }}
+      UPSTREAM_COMMIT_OVERRIDE: ${{ needs.resolve.outputs.commit }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Compile official source and build Debian package
+        run: bash ./package.sh
+      - name: Validate the installed package on the runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --strict -c SHA256SUMS)
+          sudo apt-get install -y --no-install-recommends ./dist/*.deb xvfb xauth
+          test "$(dpkg --print-architecture)" = amd64
+          test "$(command -v bambu-studio)" = /usr/bin/bambu-studio
+          test -r /usr/lib/bambu-studio/resources/fonts/HarmonyOS_Sans_SC_Bold.ttf
+          xvfb-run -a timeout 90s bambu-studio --help > "$RUNNER_TEMP/bambu-help.txt" 2>&1 || { cat "$RUNNER_TEMP/bambu-help.txt"; exit 1; }
+          grep -i 'bambu' "$RUNNER_TEMP/bambu-help.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: deb-amd64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  publish:
+    needs: [resolve, build]
+    if: github.ref == 'refs/heads/main' && needs.build.result == 'success' && (inputs.publish || (github.event_name == 'schedule' && vars.COPLO_AUTOPUBLISH == 'true'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE: ${{ needs.resolve.outputs.release }}
+      UPSTREAM_TAG: ${{ needs.resolve.outputs.tag }}
+      UPSTREAM_COMMIT: ${{ needs.resolve.outputs.commit }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: deb-amd64
+          path: artifacts
+      - name: Publish package and corresponding source
+        run: bash scripts/publish-release.sh artifacts
